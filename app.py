@@ -417,7 +417,6 @@ def sincronizar_pools_silencioso(pools_lista):
         addr = p.get("wallet_address")
         par_nome = p.get("par", "Par N/A")
         
-        # Critério Especial: SOL/PUMP não recalcula o valor atual automaticamente
         is_estatico = "sol/pump" in par_nome.lower() or "pump/sol" in par_nome.lower()
 
         if addr:
@@ -448,7 +447,6 @@ def sincronizar_pools_silencioso(pools_lista):
                     dist_inf_pct = ((p_nat - r_min) / r_min) * 100
                     dist_sup_pct = ((r_max - p_nat) / r_max) * 100
                     
-                    # Cooldown de 4 horas (14400s) para alertas de proximidade da mesma pool
                     ultimo_alerta = st.session_state["alertas_enviados"].get(pool_id, 0)
                     if (agora - ultimo_alerta) > 14400:
                         if dist_inf_pct <= 3.0:
@@ -510,7 +508,6 @@ for a in lista_aportes_raw:
     if pid is not None:
         mapa_aportes[pid] = mapa_aportes.get(pid, 0.0) + v_ap
 
-# Mapear a data do último saque por pool para calcular o ritmo recente
 mapa_ultimo_saque = {}
 for f in fees_hist_global:
     pid = f.get("pool_id")
@@ -585,7 +582,6 @@ for p in pools:
     wb_fees = 1.0 - wa_fees
     ratio_preco_fees = (p_nat_atual / p_nat_inicial) if p_nat_inicial > 0 else 1.0
 
-    # Valorização hipotética caso as fees sacadas tivessem permanecido expostas ao par
     if v_fees_sacadas > 0 and p_nat_inicial > 0 and p_nat_atual > 0:
         v_fees_sacadas_atual = v_fees_sacadas * ((wa_fees * ratio_preco_fees) + wb_fees)
     else:
@@ -595,7 +591,6 @@ for p in pools:
     il_usd = abs(il_pct / 100.0) * v_inv_total
     custo_medio_inf = calcular_custo_medio_inferior_rigoroso(p_nat_inicial, r_min, r_max)
 
-    # Fees totais reais realizadas em USD (sacadas efetivas + pendentes atuais)
     v_fees_totais_pool = v_fees_sacadas + v_fees_por_recolher
     v_atual_final = v_at if v_at > 0 else v_inv_total
 
@@ -609,7 +604,6 @@ for p in pools:
 
     dias_corridos, dias_ativos = calcular_dias_metricas(data_ent, hrs_inativa, data_fecho)
     
-    # Média histórica desde a abertura
     fees_dia_corrido = v_fees_totais_pool / dias_corridos
     apr_corrido = ((v_fees_totais_pool / v_inv_total) / dias_corridos * 365 * 100) if v_inv_total > 0 else 0.0
     apr_valor_atual = ((fees_dia_corrido * 365) / v_atual_final * 100) if v_atual_final > 0 else 0.0
@@ -617,11 +611,9 @@ for p in pools:
     fees_dia_ativo = v_fees_totais_pool / dias_ativos
     apr_ativo = ((v_fees_totais_pool / v_inv_total) / dias_ativos * 365 * 100) if v_inv_total > 0 else 0.0
 
-    # Eficiência por $1.000 efetivamente ativos na pool hoje
     base_eficiencia = v_atual_final if v_atual_final > 0 else v_inv_total
     eficiencia_1k = (fees_dia_corrido / base_eficiencia * 1000) if base_eficiencia > 0 else 0.0
 
-    # Ritmo recente baseado nas fees pendentes desde o último saque
     data_ref_recente = mapa_ultimo_saque.get(pool_id, data_ent)
     dias_recentes, _ = calcular_dias_metricas(data_ref_recente, 0, data_fecho)
     fees_dia_recente = v_fees_por_recolher / dias_recentes if v_fees_por_recolher > 0 else 0.0
@@ -1351,4 +1343,204 @@ with tab_calc:
         var_pct = st.slider("Amplitude (± %)", min_value=1.0, max_value=50.0, value=15.0, step=0.5, key="calc_var_pct")
 
         if p_ref > 0:
-            novo_min = p_ref * (1 - (var_pct
+            novo_min = p_ref * (1.0 - (var_pct / 100.0))
+            novo_max = p_ref * (1.0 + (var_pct / 100.0))
+            st.write(f"**Novo Range Mínimo (-{var_pct}%):** `{format_crypto_price(novo_min)}`")
+            st.write(f"**Novo Range Máximo (+{var_pct}%):** `{format_crypto_price(novo_max)}`")
+
+    with col_c2:
+        st.markdown("#### 📉 Simulador de IL CLMM / DLMM")
+        var_preco_simulada = st.slider("Variação de Preço (%)", min_value=-80.0, max_value=300.0, value=20.0, step=5.0, key="calc_il_slider")
+        rmin_sim = st.number_input("Range Mínimo (Simulação)", value=0.00003233, format="%.8f")
+        rmax_sim = st.number_input("Range Máximo (Simulação)", value=0.00005136, format="%.8f")
+        p_atual_sim = 0.00004210 * (1.0 + var_preco_simulada / 100.0)
+
+        wa_sim = calcular_peso_clmm(p_atual_sim, rmin_sim, rmax_sim)
+        wb_sim = 1.0 - wa_sim
+        razao_sim = 1.0 + (var_preco_simulada / 100.0)
+        
+        if wa_sim == 1.0:
+            il_res = (razao_sim - 1) * 100
+        elif wa_sim == 0.0:
+            il_res = 0.0
+        else:
+            v_h = (wa_sim * razao_sim) + wb_sim
+            v_l = razao_sim ** wa_sim
+            il_res = ((v_l / v_h) - 1) * 100 if v_h > 0 else 0.0
+
+        st.metric("IL Estimada", f"{il_res:.2f}%", delta=f"Peso Token A: {wa_sim*100:.1f}%", delta_color="inverse")
+
+with tab_table:
+    if pools_processadas:
+        df_table = pd.DataFrame(pools_processadas)
+        
+        cols_display = {
+            "id": "ID",
+            "par": "Par",
+            "rede": "Rede / Plataforma",
+            "estado": "Estado",
+            "v_inicial_puro": "Invest. Inicial ($)",
+            "v_aportes_calc": "Aportes ($)",
+            "v_inicial_calc": "Capital Total ($)",
+            "v_atual_calc": "Valor Atual ($)",
+            "eficiencia_1k": "Eficiência ($/dia por $1k)",
+            "apr_corrido": "APR Invest. (%)",
+            "apr_valor_atual": "APR Atual (%)",
+            "il_pct_calc": "IL (%)",
+            "custo_medio_inf_calc": "Custo Médio Real (Queda)",
+            "fees_sacadas_calc": "Fees Sacadas ($)",
+            "fees_por_recolher_calc": "Fees Por Recolher ($)",
+            "fees_calc": "Fees Totais ($)",
+            "pnl_pool": "Ganhos / Perdas ($ USD)",
+            "roi_pool": "ROI (%)"
+        }
+        
+        existing_cols = [c for c in cols_display.keys() if c in df_table.columns]
+        df_display = df_table[existing_cols].rename(columns=cols_display)
+        
+        for col in ["Invest. Inicial ($)", "Aportes ($)", "Capital Total ($)", "Valor Atual ($)", "Fees Sacadas ($)", "Fees Por Recolher ($)", "Fees Totais ($)", "Ganhos / Perdas ($ USD)"]:
+            if col in df_display.columns:
+                df_display[col] = df_display[col].apply(lambda x: f"${x:,.2f}")
+        
+        if "Eficiência ($/dia por $1k)" in df_display.columns:
+            df_display["Eficiência ($/dia por $1k)"] = df_display["Eficiência ($/dia por $1k)"].apply(lambda x: f"${x:,.2f}")
+        for col_pct in ["APR Invest. (%)", "APR Atual (%)", "IL (%)", "ROI (%)"]:
+            if col_pct in df_display.columns:
+                df_display[col_pct] = df_display[col_pct].apply(lambda x: f"{x:.2f}%")
+        if "Custo Médio Real (Queda)" in df_display.columns:
+            df_display["Custo Médio Real (Queda)"] = df_display["Custo Médio Real (Queda)"].apply(lambda x: format_crypto_price(x))
+
+        df_display = df_display.fillna("")
+        st.dataframe(df_display, use_container_width=True, hide_index=True)
+    else:
+        st.info("Nenhuma posição ativa registada na base de dados.")
+
+with tab_fees_hist:
+    st.markdown("#### 📜 Registo Histórico de Saques de Fees")
+    if fees_hist_global:
+        df_fees_hist = pd.DataFrame(fees_hist_global)
+        cols_hist = ["data", "par", "valor_usd"]
+        if "qtd_token_a" in df_fees_hist.columns:
+            cols_hist.append("qtd_token_a")
+        if "qtd_token_b" in df_fees_hist.columns:
+            cols_hist.append("qtd_token_b")
+            
+        df_fees_hist = df_fees_hist[cols_hist].rename(columns={
+            "data": "Data do Saque",
+            "par": "Par / Pool",
+            "valor_usd": "Valor Sacado ($ USD)",
+            "qtd_token_a": "Qtd Token Volátil",
+            "qtd_token_b": "Qtd Token Base"
+        })
+        df_fees_hist["Valor Sacado ($ USD)"] = df_fees_hist["Valor Sacado ($ USD)"].apply(lambda x: f"${x:,.2f}")
+        st.dataframe(df_fees_hist, use_container_width=True, hide_index=True)
+    else:
+        st.info("Ainda não existem registos de saques de fees guardados.")
+
+with tab_tokens_summary:
+    st.markdown("#### 📊 Resumo de Tokens Sacados por Pool (Acumulado)")
+    if fees_hist_global:
+        df_summary = pd.DataFrame(fees_hist_global)
+        
+        df_summary["valor_usd"] = df_summary["valor_usd"].apply(to_float)
+        df_summary["qtd_token_a"] = df_summary.get("qtd_token_a", 0).apply(to_float)
+        df_summary["qtd_token_b"] = df_summary.get("qtd_token_b", 0).apply(to_float)
+        
+        grouped = df_summary.groupby("par").agg(
+            total_saques=("id", "count"),
+            total_usd=("valor_usd", "sum"),
+            total_token_a=("qtd_token_a", "sum"),
+            total_token_b=("qtd_token_b", "sum")
+        ).reset_index()
+
+        grouped_show = grouped.rename(columns={
+            "par": "Par / Pool",
+            "total_saques": "Nº de Saques",
+            "total_token_a": "Total Token Volátil (A)",
+            "total_token_b": "Total Token Base (B)",
+            "total_usd": "Total Valor ($ USD)"
+        })
+
+        grouped_show["Total Valor ($ USD)"] = grouped_show["Total Valor ($ USD)"].apply(lambda x: f"${x:,.2f}")
+        grouped_show["Total Token Volátil (A)"] = grouped_show["Total Token Volátil (A)"].apply(lambda x: f"{x:,.6f}")
+        grouped_show["Total Token Base (B)"] = grouped_show["Total Token Base (B)"].apply(lambda x: f"{x:,.4f}")
+
+        st.dataframe(grouped_show, use_container_width=True, hide_index=True)
+
+        csv_summary = grouped.to_csv(index=False).encode('utf-8')
+        st.download_button(
+            label="📥 Exportar Resumo de Tokens em CSV",
+            data=csv_summary,
+            file_name=f"resumo_tokens_sacados_{get_agora_pt().strftime('%Y%m%d')}.csv",
+            mime="text/csv"
+        )
+    else:
+        st.info("Nenhum histórico de fees disponível para gerar o resumo por token.")
+
+with tab_aportes_hist:
+    st.markdown("#### ➕ Registo Histórico de Aportes")
+    if lista_aportes_raw:
+        df_ap = pd.DataFrame(lista_aportes_raw)
+        mapa_nomes_pools = {p["id"]: p.get("par", f"Pool ID {p['id']}") for p in pools}
+        df_ap["par"] = df_ap["pool_id"].apply(lambda x: mapa_nomes_pools.get(x, f"Pool ID {x}"))
+        
+        df_ap_show = df_ap[["data_aporte", "par", "valor"]].rename(columns={
+            "data_aporte": "Data do Aporte",
+            "par": "Par / Pool",
+            "valor": "Valor do Aporte ($ USD)"
+        })
+        df_ap_show["Valor do Aporte ($ USD)"] = df_ap_show["Valor do Aporte ($ USD)"].apply(lambda x: f"${x:,.2f}")
+        st.dataframe(df_ap_show, use_container_width=True, hide_index=True)
+    else:
+        st.info("Ainda não existem registos de aportes guardados.")
+
+with tab_llama:
+    st.markdown("#### 🦙 Maiores Rendimentos DeFi em Tempo Real (DefiLlama)")
+    data_llama = fetch_defillama_yields()
+    
+    if not data_llama:
+        st.warning("Não foi possível carregar os dados do DefiLlama de momento.")
+    else:
+        df_llama = pd.DataFrame(data_llama)
+        col_f1, col_f2, col_f3 = st.columns(3)
+        
+        chains_disponiveis = sorted(df_llama["chain"].dropna().unique().tolist())
+        default_chains = [c for c in ["Solana", "Ethereum", "Arbitrum"] if c in chains_disponiveis]
+        chain_sel = col_f1.multiselect("Filtrar por Rede (Chain):", chains_disponiveis, default=default_chains)
+        tvl_min = col_f2.number_input("TVL Mínimo ($ USD):", min_value=10000, value=100000, step=50000)
+        ordem_sel = col_f3.selectbox("Ordenar por:", ["APY Total (apy)", "APY Base / Fees (apyBase)", "TVL ($)"])
+
+        df_filtered = df_llama[df_llama["chain"].isin(chain_sel)] if chain_sel else df_llama
+        df_filtered = df_filtered[df_filtered["tvlUsd"] >= tvl_min]
+
+        sort_col = "apy"
+        if ordem_sel == "APY Base / Fees (apyBase)":
+            sort_col = "apyBase"
+        elif ordem_sel == "TVL ($)":
+            sort_col = "tvlUsd"
+
+        df_filtered = df_filtered.sort_values(by=sort_col, ascending=False).head(50)
+        
+        df_filtered["link_llama"] = df_filtered.apply(lambda r: f"https://defillama.com/yields/pool/{r['pool']}", axis=1)
+        
+        cols_map = {
+            "symbol": "Par / Símbolo",
+            "project": "Protocolo",
+            "chain": "Rede",
+            "tvlUsd": "TVL ($)",
+            "apy": "APY Total (%)",
+            "link_llama": "DefiLlama"
+        }
+        
+        df_show = df_filtered[list(cols_map.keys())].rename(columns=cols_map)
+        df_show["TVL ($)"] = df_show["TVL ($)"].apply(lambda x: f"${x:,.0f}")
+        df_show["APY Total (%)"] = df_show["APY Total (%)"].apply(lambda x: f"{x:.2f}%" if pd.notnull(x) else "0.00%")
+
+        st.dataframe(
+            df_show, 
+            use_container_width=True, 
+            hide_index=True,
+            column_config={
+                "DefiLlama": st.column_config.LinkColumn("DefiLlama", display_text="🦙 Ver Pool")
+            }
+        )
